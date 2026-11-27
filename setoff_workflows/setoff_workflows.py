@@ -881,7 +881,7 @@ class ProcessRunfolder(SWConfig):
             )
             sys.exit(1)
 
-    def upload_rest_of_runfolder_s3(self) -> None:
+    def archive_runfolder_s3(self) -> None:
         """
         Uploads the runfolder directory to S3 using aws s3 sync, excluding BCL
         directories (L00*). Preserves the directory structure under the runfolder
@@ -984,7 +984,7 @@ class ProcessRunfolder(SWConfig):
             :return None:
         """
         if self.rf_samples_obj.pipeline in SWConfig.S3_PIPELINES:
-            self.upload_rest_of_runfolder_s3()
+            self.archive_runfolder_s3()
             # Files exclusive to the DNAnexus path
             not_created_for_s3 = [
                 self.rf_obj.upload_runfolder_logfile,
