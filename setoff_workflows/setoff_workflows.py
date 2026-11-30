@@ -807,47 +807,6 @@ class ProcessRunfolder(SWConfig):
                 self.loggers["sw"].log_msgs["nonexistent_files"], result
             )
 
-    def upload_to_s3(self, filetype: str, s3_upload_dict: dict) -> None:
-        """
-        Uploads files to the configured S3 buckets using the AWS CLI. The AWS profile
-        name is read from the credential file at SWConfig.CREDENTIALS["aws_s3_profile"].
-        Files that do not exist locally, or that fail to upload, are skipped with an
-        error log so that a single bad file does not abort the rest of the upload
-            :param filetype (str):          Name of the file upload type
-            :param s3_upload_dict (dict):   Dictionary of files and S3 prefixes for upload
-            :return None:
-        """
-        self.loggers["sw"].info(
-            self.loggers["sw"].log_msgs["uploading_files"], filetype
-        )
-        aws_profile = get_credential(SWConfig.CREDENTIALS["aws_s3_profile"])
-        for filepath in s3_upload_dict[filetype]["files_list"]:
-            if not os.path.exists(filepath):
-                self.loggers["sw"].error(
-                    self.loggers["sw"].log_msgs["nonexistent_files"], filepath
-                )
-                continue
-            s3_bucket = SWConfig.S3_BUCKETS[self.rf_samples_obj.pipeline]
-            s3_dest = (
-                f"s3://{s3_bucket}/"
-                f"{s3_upload_dict[filetype]['s3_prefix']}"
-                f"{os.path.basename(filepath)}"
-            )
-            cmd = SWConfig.S3_CP_CMD % (filepath, s3_dest, aws_profile)
-            _, err, returncode = execute_subprocess_command(cmd, self.loggers["sw"])
-            if returncode == 0:
-                self.loggers["sw"].info(
-                    self.loggers["sw"].log_msgs["upload_success"], filetype
-                )
-            else:
-                # Log and move on to the next file rather than aborting the whole
-                # upload over a single failed file
-                self.loggers["sw"].error(
-                    self.loggers["sw"].log_msgs["s3_upload_fail"],
-                    filetype,
-                    err,
-                )
-
     def upload_rest_of_runfolder(self) -> None:
         """
         Backs up the rest of the runfolder. Specifies which files to ignore (excludes BCL files for all Illumina
@@ -881,18 +840,19 @@ class ProcessRunfolder(SWConfig):
             )
             sys.exit(1)
 
-    def archive_runfolder_s3(self) -> None:
+    def archive_runfolder_s3(self, filetype: str, s3_upload_dict: dict) -> None:
         """
-        Uploads the runfolder directory to S3 using aws s3 sync, excluding BCL
-        directories (L00*). Preserves the directory structure under the runfolder
+        Syncs the runfolder directory to S3 using aws s3 sync, excluding BCL 
+        directories (L00*) then uploads the log files using aws s3 cp.
+        Preserves the directory structure under the runfolder
         name. If unsuccessful, exit script
             :return None:
         """
         aws_profile = get_credential(SWConfig.CREDENTIALS["aws_s3_profile"])
         s3_bucket = SWConfig.S3_BUCKETS[self.rf_samples_obj.pipeline]
-        s3_dest = f"s3://{s3_bucket}/{self.rf_obj.runfolder_name}"
+        s3_dest_rest = f"s3://{s3_bucket}/{self.rf_obj.runfolder_name}"
         cmd = (
-            SWConfig.S3_SYNC_CMD % (self.rf_obj.runfolderpath, s3_dest, aws_profile)
+            SWConfig.S3_SYNC_CMD % (self.rf_obj.runfolderpath, s3_dest_rest, aws_profile)
             + " --exclude '*/L00*/*'"
         )
         self.loggers["sw"].info(
@@ -910,6 +870,36 @@ class ProcessRunfolder(SWConfig):
                 err,
             )
             sys.exit(1)
+        # Handle logfiles
+        self.loggers["sw"].info(
+            self.loggers["sw"].log_msgs["uploading_files"], filetype
+        )
+        for filepath in s3_upload_dict[filetype]["files_list"]:
+            if not os.path.exists(filepath):
+                self.loggers["sw"].error(
+                    self.loggers["sw"].log_msgs["nonexistent_files"], filepath
+                )
+                continue
+            s3_bucket = SWConfig.S3_BUCKETS[self.rf_samples_obj.pipeline]
+            s3_dest = (
+                f"s3://{s3_bucket}/"
+                f"{s3_upload_dict[filetype]['s3_prefix']}"
+                f"{os.path.basename(filepath)}"
+            )
+            cmd = SWConfig.S3_CP_CMD % (filepath, s3_dest, aws_profile)
+            _, err, returncode = execute_subprocess_command(cmd, self.loggers["sw"])
+            if returncode == 0:
+                self.loggers["sw"].info(
+                    self.loggers["sw"].log_msgs["upload_success"], filetype
+                )
+            else:
+                # Log and move on to the next file rather than aborting the whole
+                # upload over a single failed file
+                self.loggers["sw"].error(
+                    self.loggers["sw"].log_msgs["s3_upload_fail"],
+                    filetype,
+                    err,
+                )
 
     def run_decision_support_commands(self) -> None:
         """
@@ -984,7 +974,6 @@ class ProcessRunfolder(SWConfig):
             :return None:
         """
         if self.rf_samples_obj.pipeline in SWConfig.S3_PIPELINES:
-            self.archive_runfolder_s3()
             # Files exclusive to the DNAnexus path
             not_created_for_s3 = [
                 self.rf_obj.upload_runfolder_logfile,
@@ -1001,7 +990,7 @@ class ProcessRunfolder(SWConfig):
                     "s3_prefix": f"{self.rf_obj.runfolder_name}/logfiles/",
                 }
             }
-            self.upload_to_s3("logfiles", logfiles_s3_dict)
+            self.archive_runfolder_s3("logfiles", logfiles_s3_dict)
         else:
             if self.rf_samples_obj.pipeline != "tso500":
                 self.upload_rest_of_runfolder()
